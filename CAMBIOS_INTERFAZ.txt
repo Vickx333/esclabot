@@ -1,0 +1,84 @@
+================================================================================
+BOT VK01 - ACTUALIZACIÓN DE INTERFAZ
+================================================================================
+
+[CAMBIOS REALIZADOS]
+
+1. TEMA OSCURO - MODO HACKER FUTURISTA
+   - Fondo ultra oscuro (#0a0e27)
+   - Colores neón: Verde (#00ff88), Azul (#00d4ff), Rojo/Magenta (#ff0055)
+   - Tipografía "Courier New" para efecto terminal
+   - Líneas de neón verde en header/footer
+   - Estilo de hacker/cyberpunk
+
+2. LISTA DE FOLIOS EN TIEMPO REAL
+   - Panel izquierdo con todos los folios del archivo
+   - Estados visuales:
+     ✓ [OK] = Verde - Folio procesado correctamente
+     ✗ [ERROR] = Rojo - Folio falló en el proceso
+     ▶ [PROCESANDO...] = Amarillo - Actualmente procesando
+   - Auto-scroll para seguimiento del progreso
+   - Indicadores intuitivos para ver en qué va
+
+3. BOTÓN DE PAUSA/REANUDA
+   - [PAUSA] durante ejecución para detener temporalmente
+   - Si pausas, cambia a [REANUDAR] 
+   - El bot retoma exactamente donde se pausó
+   - Seguro thread-safe sin pérdida de datos
+
+4. BARRA DE PROGRESO MEJORADA
+   - Muestra porcentaje exacto (0-100%)
+   - Se actualiza en tiempo real
+   - Indicador visual del progreso general
+
+5. CONSOLA COLORIZADA
+   - [OK] en verde = Operaciones exitosas
+   - [ERROR] en rojo = Errores encontrados
+   - [WARN] en naranja = Advertencias
+   - Timestamp en cada mensaje para seguimiento temporal
+   - Auto-scroll al final para ver lo más reciente
+
+6. INTERFAZ COMPACTA
+   - Izquierda: Lista de folios (180px ancho)
+   - Derecha: Controles + Consola
+   - Sin desperdiciar espacio - Todo visible
+
+[CÓMO USAR]
+
+1. Inicia el bot: python .\botvk01_gui.py
+2. Haz clic en ">> INICIAR SESIÓN <<" y autentica en Contalink
+3. Carga tu archivo Excel con los folios
+4. Verás la lista de folios en el panel izquierdo (todos grises inicialmente)
+5. Haz clic en ">> EJECUTAR <<" para comenzar
+6. Observa:
+   - Los folios se ponen amarillos mientras procesan
+   - Se ponen verdes cuando completan exitosamente
+   - Se ponen rojos si hay error
+   - La barra muestra el avance (ej: 7/25 folios)
+   - La consola muestra detalles de cada acción
+
+7. PAUSA: Si necesitas detener, haz clic en [PAUSA]
+   - El bot se pausará en el siguiente intervalo
+   - Haz clic en [REANUDAR] para continuar
+   - La interfaz mostrará "PAUSA" en naranja
+
+[CARACTERÍSTICAS NUEVAS DEL CÓDIGO]
+
+- self.pausado: Bandera para controlar pausa
+- self.lista_folios_items: Diccionario de referencias a items visuales
+- actualizar_folio_en_lista(): Actualiza color/estado del folio
+- imprimir_consola(): Imprime con color según tipo de mensaje
+- pausar_bot(): Controla pausa/reanuda del bot
+- mostrar_lista_folios(): Crea lista inicial de folios
+
+[VENTAJAS]
+
+✓ Diseño profesional y moderno
+✓ Feedback visual en tiempo real
+✓ Fácil ver dónde está el bot en la lista
+✓ Puedes pausar sin perder progreso
+✓ Consola con colores para mejor legibilidad
+✓ Tema oscuro - Menos cansancio visual
+✓ Modo "hacker" - Estética futurista
+
+¡Disfruta el nuevo BotVK01!

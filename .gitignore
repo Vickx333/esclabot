@@ -1,0 +1,78 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Virtual environments
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# IDE
+.vscode/
+*.code-workspace
+.idea/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs y temporales
+*.log
+*.tmp
+*.pid
+chromedriver
+chromedriver.exe
+
+# Archivos locales sensibles
+.env
+.env.local
+config_local.ini
+secrets.json
+credentials.json
+auth_token.txt
+
+# Archivos de Chrome/Selenium
+chrome_data/
+chrome_user_data/
+*.lockfile
+
+# Output y temporales
+output/
+temp/
+tmp/
+*.xlsx
+*.xls
+debug_screenshots/
+
+# Git
+.git/
+.gitkeep

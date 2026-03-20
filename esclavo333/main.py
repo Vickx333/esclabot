@@ -19,10 +19,10 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLineEdit, QLabel, QTextEdit, QFileDialog, QMessageBox,
     QGroupBox, QTabWidget, QFrame, QScrollArea, QListWidget, QListWidgetItem,
-    QDialog, QProgressDialog
+    QDialog, QProgressDialog, QTableWidget, QTableWidgetItem
 )
-from PyQt5.QtCore import Qt, pyqtSignal, QObject, QThread, QTimer, QMetaObject, Q_ARG
-from PyQt5.QtGui import QFont, QColor, QIcon, QPixmap
+from PyQt5.QtCore import Qt, pyqtSignal, QObject, QThread, QTimer, QMetaObject, Q_ARG, QMimeData
+from PyQt5.QtGui import QFont, QColor, QIcon, QPixmap, QDragEnterEvent, QDropEvent
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, script_dir)
@@ -32,6 +32,7 @@ from config.colores import COLORES
 from utils.helpers import sleep_inteligente, mostrar_ventana_personalizada
 from flujos.cambio_ieps.controller import CambioIepsController
 from flujos.pago_clientes.controller import PagoClientesController
+from flujos.conciliacion_flujos.ui import ConciliacionWidget
 
 
 class CargarArchivoWorker(QObject):
@@ -142,8 +143,10 @@ class EsclaBot333(QMainWindow):
         
         self.archivo_cargado = None
         self.df_datos = None
+        self.tiene_fecha = False  # Flag para verificar si existe columna FECHA
         self.bot_ejecutandose = False
-        self.pausado_ref = {'valor': False}
+        # Control central de pausa/detener compartido con los controladores
+        self.pausado_ref = {'valor': False, 'detener': False}
         self.driver = None
         self.sesion_iniciada = False
         self.ventana_principal_id = None
@@ -191,6 +194,7 @@ class EsclaBot333(QMainWindow):
         self._crear_tab_inicio()
         self._crear_tab_cambio_ieps()
         self._crear_tab_pago_clientes()
+        self._crear_tab_conciliacion()
         
         main_layout.addWidget(self.tabs, 1)
         
@@ -276,15 +280,32 @@ class EsclaBot333(QMainWindow):
         # Card 2: Pago Clientes
         card2 = self._crear_card(
             "PAGO DE CLIENTES",
-            "Gestión automática de pagos a clientes",
+            "Gestión automático de pagos a clientes",
             ["✓ Procesamiento de pagos", "✓ Validación de montos", "✓ Reportes", "✓ Auditoría"],
             self.colores['accent'],
             1
         )
         
+        # Card 3: Conciliación
+        card3 = self._crear_card(
+            "CONCILIACIÓN",
+            "Conciliación de flujos: CFDI vs Contalink",
+            ["✓ Upload de CFDI", "✓ Liquidación secuencial", "✓ Validación automática", "✓ Exportación de reportes"],
+            "#e74c3c",  # Rojo corporativo
+            2
+        )
+        
         cards_layout.addWidget(card1)
         cards_layout.addWidget(card2)
+        
+        # Segunda fila con la tercera card centrada
+        second_row = QHBoxLayout()
+        second_row.addStretch()
+        second_row.addWidget(card3)
+        second_row.addStretch()
+        
         layout.addLayout(cards_layout)
+        layout.addLayout(second_row)
         
         layout.addStretch()
         
@@ -383,22 +404,75 @@ class EsclaBot333(QMainWindow):
         # Paso 2
         paso2_group = self._crear_paso_group(
             "PASO 2: CARGAR DATOS",
-            "Selecciona archivo Excel"
+            "Arrastra archivo Excel o usa el botón"
         )
         
+        # Drag and Drop Area
+        self.drop_area = QFrame()
+        self.drop_area.setStyleSheet(f"""
+            QFrame {{
+                border: 2px dashed {self.colores['primary']};
+                border-radius: 8px;
+                background-color: {self.colores['bg']};
+                min-height: 80px;
+                padding: 10px;
+            }}
+        """)
+        self.drop_area.setAcceptDrops(True)
+        self.drop_area.dragEnterEvent = self._drag_enter_event
+        self.drop_area.dropEvent = self._drop_event
+        
+        drop_layout = QVBoxLayout(self.drop_area)
+        drop_layout.setContentsMargins(10, 10, 10, 10)
+        drop_label = QLabel("📦 ARRASTRA ARCHIVO AQUÍ\no usa el botón de abajo")
+        drop_label.setFont(QFont("Helvetica", 9))
+        drop_label.setStyleSheet(f"color: {self.colores['text']};")
+        drop_label.setAlignment(Qt.AlignCenter)
+        drop_layout.addWidget(drop_label)
+        
+        # Botones
         btn_frame = QHBoxLayout()
         self.btn_cargar = QPushButton("📁 CARGAR ARCHIVO")
         self.btn_cargar.setFont(QFont("Helvetica", 9, QFont.Bold))
         self.btn_cargar.setStyleSheet(self._get_estilo_boton(self.colores['primary']))
         self.btn_cargar.clicked.connect(self.cargar_archivo)
         
+        self.btn_generar_plantilla = QPushButton("📄 GENERAR PLANTILLA")
+        self.btn_generar_plantilla.setFont(QFont("Helvetica", 9, QFont.Bold))
+        self.btn_generar_plantilla.setStyleSheet(self._get_estilo_boton(self.colores['warning']))
+        self.btn_generar_plantilla.clicked.connect(self.generar_plantilla)
+        
+        btn_frame.addWidget(self.btn_cargar)
+        btn_frame.addWidget(self.btn_generar_plantilla)
+        
+        # Label de estado
         self.label_archivo = QLabel("[SIN ARCHIVO]")
         self.label_archivo.setFont(QFont("Helvetica", 9))
         self.label_archivo.setStyleSheet(f"color: {self.colores['text_light']};")
         
-        btn_frame.addWidget(self.btn_cargar)
-        btn_frame.addWidget(self.label_archivo, 1)
+        # Tabla de preview
+        self.tabla_preview = QTableWidget()
+        self.tabla_preview.setMaximumHeight(150)
+        self.tabla_preview.setStyleSheet(f"""
+            QTableWidget {{
+                background-color: {self.colores['bg']};
+                border: 1px solid {self.colores['border']};
+                border-radius: 4px;
+            }}
+            QHeaderView::section {{
+                background-color: {self.colores['primary']};
+                color: white;
+                padding: 4px;
+                border: none;
+                font-weight: bold;
+            }}
+        """)
+        self.tabla_preview.setVisible(False)
+        
+        paso2_group.layout().addWidget(self.drop_area)
         paso2_group.layout().addLayout(btn_frame)
+        paso2_group.layout().addWidget(self.label_archivo)
+        paso2_group.layout().addWidget(self.tabla_preview)
         
         # Paso 3
         paso3_group = self._crear_paso_group(
@@ -447,15 +521,29 @@ class EsclaBot333(QMainWindow):
         self.label_contador.setFont(QFont("Helvetica", 8))
         self.label_contador.setStyleSheet(f"color: {self.colores['text']};")
         
-        self.lista_folios = QListWidget()
+        self.lista_folios = QTableWidget()
+        self.lista_folios.setColumnCount(7)
+        self.lista_folios.setHorizontalHeaderLabels(["CLIENTE", "FOLIO", "FECHA", "S.TOTAL", "IVA", "IEPS", "TOTAL"])
         self.lista_folios.setStyleSheet(f"""
-            QListWidget {{
+            QTableWidget {{
                 background-color: {self.colores['bg']};
                 border: 1px solid {self.colores['border']};
                 border-radius: 4px;
             }}
+            QHeaderView::section {{
+                background-color: {self.colores['primary']};
+                color: white;
+                padding: 4px;
+                border: none;
+                font-weight: bold;
+            }}
+            QTableWidget::item {{
+                padding: 4px;
+                border: none;
+            }}
         """)
-        self.lista_folios.setMaximumHeight(150)
+        self.lista_folios.horizontalHeader().setStretchLastSection(True)
+        self.lista_folios.setMaximumHeight(200)
         
         folios_layout.addWidget(self.label_contador)
         folios_layout.addWidget(self.lista_folios)
@@ -541,6 +629,11 @@ Las funcionalidades estarán disponibles próximamente.""")
         layout.addStretch()
         
         self.tabs.addTab(widget, "💳 PAGO CLIENTES")
+    
+    def _crear_tab_conciliacion(self):
+        """Tab de Conciliación de Flujos"""
+        widget = ConciliacionWidget()
+        self.tabs.addTab(widget, "📊 CONCILIACIÓN")
     
     def _crear_paso_group(self, titulo, descripcion):
         """Crear grupo de paso"""
@@ -672,12 +765,145 @@ Las funcionalidades estarán disponibles próximamente.""")
         b = max(0, min(255, b + ajuste))
         return f'#{r:02x}{g:02x}{b:02x}'
     
-    def cargar_archivo(self):
-        """Cargar archivo Excel en thread separado"""
-        if not self.sesion_iniciada:
-            self._mostrar_dialogo_error("Advertencia", "⚠️ Por favor inicia sesión primero\n\nDebes conectarte a Contalink antes de cargar archivos")
-            return
+    def _drag_enter_event(self, event: QDragEnterEvent):
+        """Validar si se puede soltar el archivo"""
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self.drop_area.setStyleSheet(f"""
+                QFrame {{
+                    border: 2px solid {self.colores['success']};
+                    border-radius: 8px;
+                    background-color: {self.colores['bg']};
+                    min-height: 80px;
+                    padding: 10px;
+                }}
+            """)
+    
+    def _drop_event(self, event: QDropEvent):
+        """Manejar archivo soltado"""
+        self.drop_area.setStyleSheet(f"""
+            QFrame {{
+                border: 2px dashed {self.colores['primary']};
+                border-radius: 8px;
+                background-color: {self.colores['bg']};
+                min-height: 80px;
+                padding: 10px;
+            }}
+        """)
         
+        if event.mimeData().hasUrls():
+            url = event.mimeData().urls()[0]
+            ruta = url.toLocalFile()
+            
+            # Validar que sea Excel
+            if ruta.lower().endswith(('.xlsx', '.xls')):
+                self._cargar_archivo_ruta(ruta)
+            else:
+                self._mostrar_dialogo_error(
+                    "Archivo inválido",
+                    "❌ Por favor arrastra un archivo Excel (.xlsx o .xls)"
+                )
+            event.acceptProposedAction()
+    
+    def generar_plantilla(self):
+        """Generar plantilla Excel con columnas requeridas"""
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+        
+        try:
+            # Crear workbook
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Datos"
+            
+            # Headers
+            headers = ['FOLIO', 'SUBTOTAL', 'IEPS', 'FECHA']
+            for col, header in enumerate(headers, 1):
+                cell = ws.cell(row=1, column=col, value=header)
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            
+            # Ejemplo de datos
+            ejemplo_datos = [
+                [100001, 1000.00, 160.00, "2026-02-24"],
+                [100002, 2000.00, 320.00, "2026-02-24"],
+                [100003, 500.00, 80.00, "2026-02-24"],
+            ]
+            
+            for row_idx, row_data in enumerate(ejemplo_datos, 2):
+                for col_idx, value in enumerate(row_data, 1):
+                    cell = ws.cell(row=row_idx, column=col_idx, value=value)
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+            
+            # Ajustar anchos de columnas
+            ws.column_dimensions['A'].width = 12
+            ws.column_dimensions['B'].width = 12
+            ws.column_dimensions['C'].width = 12
+            ws.column_dimensions['D'].width = 15
+            
+            # Guardar
+            archivo_guardado = os.path.expanduser("~/Desktop/plantilla_esclabot.xlsx")
+            wb.save(archivo_guardado)
+            
+            self._mostrar_dialogo_exito(
+                "Plantilla generada",
+                f"✓ Plantilla creada en:\n\n{archivo_guardado}\n\nPuedes editarla y cargarla en ESCLABOT"
+            )
+            
+            # Intentar abrir con Excel
+            import subprocess
+            subprocess.Popen(["start", archivo_guardado], shell=True)
+            
+        except ImportError:
+            self._mostrar_dialogo_error(
+                "Dependencia faltante",
+                "❌ Se requiere 'openpyxl' para generar plantillas\n\nEjecuta: pip install openpyxl"
+            )
+        except Exception as e:
+            self._mostrar_dialogo_error(
+                "Error",
+                f"❌ Error generando plantilla: {str(e)}"
+            )
+    
+    def _cargar_archivo_ruta(self, ruta):
+        """Cargar archivo desde ruta (drag-drop o dialog)"""
+        # Mostrar diálogo de progreso
+        progress = QProgressDialog(
+            "Cargando archivo...",
+            None,
+            0,
+            0,
+            self
+        )
+        progress.setWindowTitle("ESCLABOT-333")
+        progress.setStyleSheet(f"""
+            QProgressDialog {{
+                background-color: {self.colores['card']};
+                border: 1px solid {self.colores['border']};
+                border-radius: 4px;
+            }}
+            QLabel {{
+                color: {self.colores['text']};
+                font-weight: bold;
+            }}
+        """)
+        progress.setCancelButton(None)
+        progress.show()
+        
+        # Crear worker
+        self.cargar_worker = CargarArchivoWorker(ruta)
+        self.cargar_thread = QThread()
+        
+        self.cargar_worker.moveToThread(self.cargar_thread)
+        self.cargar_worker.completado_signal.connect(lambda df: self._archivo_cargado(df, progress))
+        self.cargar_worker.error_signal.connect(lambda err: self._error_cargando(err, progress))
+        self.cargar_thread.started.connect(self.cargar_worker.run)
+        
+        self.cargar_thread.start()
+    
+    def cargar_archivo(self):
+        """Cargar archivo Excel con dialog file"""
         ruta, _ = QFileDialog.getOpenFileName(
             self,
             "Seleccionar archivo Excel",
@@ -686,105 +912,73 @@ Las funcionalidades estarán disponibles próximamente.""")
         )
         
         if ruta:
-            # Mostrar diálogo de progreso
-            progress = QProgressDialog(
-                "Cargando archivo...",
-                None,
-                0,
-                0,
-                self
-            )
-            progress.setWindowTitle("ESCLABOT-333")
-            progress.setStyleSheet(f"""
-                QProgressDialog {{
-                    background-color: {self.colores['card']};
-                    border: 1px solid {self.colores['border']};
-                    border-radius: 4px;
-                }}
-                QLabel {{
-                    color: {self.colores['text']};
-                    font-weight: bold;
-                }}
-            """)
-            progress.setCancelButton(None)
-            progress.show()
-            
-            # Crear worker
-            self.cargar_worker = CargarArchivoWorker(ruta)
-            self.cargar_thread = QThread()
-            
-            self.cargar_worker.moveToThread(self.cargar_thread)
-            self.cargar_worker.completado_signal.connect(lambda df: self._archivo_cargado(df, progress))
-            self.cargar_worker.error_signal.connect(lambda err: self._error_cargando(err, progress))
-            self.cargar_thread.started.connect(self.cargar_worker.run)
-            
-            self.cargar_thread.start()
+            self._cargar_archivo_ruta(ruta)
     
     def _archivo_cargado(self, df, progress):
         """Callback cuando se carga el archivo"""
         progress.close()
         
         try:
-            requeridas = ['FOLIO', 'SUBTOTAL', 'IEPS']
-            faltantes = [c for c in requeridas if c not in df.columns]
+            # Verificar si existe columna F.EXP. (opcional)
+            self.tiene_fecha = 'F. EXP.' in df.columns
             
-            if faltantes:
-                self._mostrar_dialogo_error(
-                    "Columnas faltantes",
-                    f"❌ Faltan las siguientes columnas:\n\n{chr(10).join(faltantes)}\n\nAsegúrate de que el archivo tenga las columnas requeridas"
-                )
-                return
+            # FILTRAR REGISTROS CON IEPS NEGATIVO
+            total_original = len(df)
+            filas_a_eliminar = []
             
-            # VALIDAR QUE IEPS NO SEA MAYOR QUE SUBTOTAL
-            folios_invalidos = []
             for idx, row in df.iterrows():
                 try:
-                    folio = int(row['FOLIO']) if 'FOLIO' in row else idx
-                    subtotal = float(row['SUBTOTAL']) if 'SUBTOTAL' in row else 0
-                    ieps = float(row['IEPS']) if 'IEPS' in row else 0
+                    subtotal = self._limpiar_valor_moneda(row['SUBTOTAL']) if 'SUBTOTAL' in row else 0
+                    t_impuestos = self._limpiar_valor_moneda(row['T. IMPUESTOS']) if 'T. IMPUESTOS' in row else 0
                     
-                    if ieps > subtotal:
-                        folios_invalidos.append({
-                            'folio': folio,
-                            'subtotal': subtotal,
-                            'ieps': ieps,
-                            'fila': idx + 2  # +2 porque fila 1 es header
-                        })
+                    # Calcular IEPS = SUBTOTAL - (T. IMPUESTOS / 0.16)
+                    s_total = t_impuestos / 0.16 if t_impuestos != 0 else 0
+                    ieps = subtotal - s_total
+                    
+                    # Si IEPS es negativo, marcar para eliminar
+                    if ieps < 0:
+                        filas_a_eliminar.append(idx)
                 except:
                     pass
             
-            # Si hay folios inválidos, mostrar alerta vibrante
-            if folios_invalidos:
-                mensaje = "❌ ERROR EN ARCHIVO\n\n"
-                mensaje += "IEPS NO PUEDE SER MAYOR QUE SUBTOTAL\n\n"
-                mensaje += "Folios con error:\n"
-                for item in folios_invalidos[:5]:  # Mostrar máximo 5
-                    mensaje += f"  • Folio {item['folio']}: IEPS ${item['ieps']:.2f} > SUBTOTAL ${item['subtotal']:.2f} (Fila {item['fila']})\n"
+            # Eliminar las filas con IEPS negativo
+            if filas_a_eliminar:
+                df = df.drop(filas_a_eliminar)
+                df = df.reset_index(drop=True)
+                total_eliminados = len(filas_a_eliminar)
+                total_restante = len(df)
                 
-                if len(folios_invalidos) > 5:
-                    mensaje += f"  ... y {len(folios_invalidos) - 5} más\n"
-                
-                mensaje += "\n📝 Por favor corrige los valores y carga el archivo de nuevo"
-                
-                self._mostrar_dialogo_error_vibrador(
-                    "Error de Validación",
-                    mensaje
-                )
-                return
+                self.imprimir_consola(f"⚠️  FILTRADO AUTOMÁTICO:")
+                self.imprimir_consola(f"   Original: {total_original} folios")
+                self.imprimir_consola(f"   Eliminados (IEPS negativo): {total_eliminados} folios")
+                self.imprimir_consola(f"   Mantienen: {total_restante} folios")
             
             self.df_datos = df
             nombre_archivo = os.path.basename(self.cargar_worker.ruta)
-            self.label_archivo.setText(f"✓ {nombre_archivo}")
+            self.label_archivo.setText(f"✓ {nombre_archivo} ({len(df)} folios)")
             self.label_archivo.setStyleSheet(f"color: {self.colores['success']};")
+            
+            # Mostrar DataFrame en terminal (5 primeras filas, todas las columnas)
+            print("\n" + "="*80)
+            print(f"📊 ARCHIVO CARGADO: {nombre_archivo} ({len(df)} filas)")
+            print("="*80)
+            print("\n🔍 PRIMERAS 5 FILAS - TODAS LAS COLUMNAS:\n")
+            pd.set_option('display.max_columns', None)
+            pd.set_option('display.width', None)
+            pd.set_option('display.max_colwidth', None)
+            print(df.head(5))
+            print("\n" + "="*80 + "\n")
             
             self.mostrar_lista_folios()
             self.btn_ejecutar.setEnabled(True)
             self.imprimir_consola(f"✓ Archivo cargado: {nombre_archivo} ({len(df)} folios)")
-            self.imprimir_consola(f"✓ Validación: Todos los IEPS ≤ SUBTOTAL")
+            self.imprimir_consola(f"✓ Validación completada")
+            self.imprimir_consola(f"\n📋 REVISA LOS DATOS EN LA TERMINAL")
+            self.imprimir_consola(f"Ahi verás todas las columnas y 5 filas de ejemplo")
             
             self._mostrar_dialogo_exito(
                 "Archivo cargado",
-                f"✓ Archivo cargado correctamente\n\nTotal de folios: {len(df)}\n✓ Validación de IEPS completada\n\nAhora puedes ejecutar la automatización"
+                f"✓ Archivo cargado correctamente\n\nTotal de folios: {len(df)}\n✓ Validación completada\n\nRevisa los datos en la TERMINAL\n(Verás todas las columnas)\n\nAhora me dices qué hacer con cada una"
             )
             
         except Exception as e:
@@ -793,6 +987,36 @@ Las funcionalidades estarán disponibles próximamente.""")
         finally:
             self.cargar_thread.quit()
             self.cargar_thread.wait()
+    
+    def _mostrar_preview_tabla(self, df):
+        """Mostrar preview de los datos en tabla"""
+        try:
+            # Limpiar tabla
+            self.tabla_preview.setRowCount(0)
+            self.tabla_preview.setColumnCount(0)
+            
+            # Obtener encabezados
+            encabezados = list(df.columns)
+            self.tabla_preview.setColumnCount(len(encabezados))
+            self.tabla_preview.setHorizontalHeaderLabels(encabezados)
+            
+            # Mostrar primeras 10 filas
+            num_filas = min(10, len(df))
+            self.tabla_preview.setRowCount(num_filas)
+            
+            for row_idx in range(num_filas):
+                for col_idx, encabezado in enumerate(encabezados):
+                    valor = str(df.iloc[row_idx][encabezado])
+                    item = QTableWidgetItem(valor)
+                    item.setFont(QFont("Courier", 8))
+                    self.tabla_preview.setItem(row_idx, col_idx, item)
+            
+            # Ajustar tamaño de columnas
+            self.tabla_preview.resizeColumnsToContents()
+            self.tabla_preview.setVisible(True)
+            
+        except Exception as e:
+            print(f"Error mostrando preview: {e}")
     
     def _error_cargando(self, error, progress):
         """Callback cuando hay error cargando"""
@@ -908,56 +1132,139 @@ Las funcionalidades estarán disponibles próximamente.""")
         
         dialog.exec_()
     
+    def _limpiar_valor_moneda(self, valor):
+        """Convierte valor con formato de moneda a float. Ej: '$1,545.13' -> 1545.13"""
+        try:
+            if isinstance(valor, str):
+                # Eliminar $, espacios y comas
+                valor = valor.replace('$', '').replace(',', '').strip()
+            return float(valor)
+        except:
+            return 0.0
+    
+    def _limpiar_fecha(self, fecha):
+        """Convierte fecha de guiones a barras. Ej: '02-02-2026' -> '02/02/2026'"""
+        try:
+            if isinstance(fecha, str):
+                fecha = str(fecha).strip()
+                if fecha and fecha != 'nan':
+                    # Reemplazar guiones por barras
+                    fecha = fecha.replace('-', '/')
+                    return fecha
+            return ""
+        except:
+            return ""
+    
     def mostrar_lista_folios(self):
-        """Mostrar lista de folios con SUBTOTAL e IEPS"""
-        self.lista_folios.clear()
-        self.lista_folios_items = {}
+        """Mostrar tabla de folios con CLIENTE, FECHA, S.TOTAL, IVA, IEPS, TOTAL"""
+        self.lista_folios.setRowCount(0)
+        self.lista_folios_items = {}  # Mapeo folio -> row index
         self.lista_folios_datos = {}  # Guardar datos para actualización
         
         if self.df_datos is None or self.df_datos.empty:
             return
         
-        total = len(self.df_datos)
-        self.label_contador.setText(f"Folios: {total} | Completados: 0")
+        num_folios = len(self.df_datos)
+        self.label_contador.setText(f"Folios: {num_folios} | Completados: 0")
         
         for idx, row in self.df_datos.iterrows():
-            folio = int(row['FOLIO']) if 'FOLIO' in row else idx
-            subtotal = float(row['SUBTOTAL']) if 'SUBTOTAL' in row else 0
-            ieps = float(row['IEPS']) if 'IEPS' in row else 0
+            # Extraer datos del Excel
+            folio = str(row['FOLIO']).strip() if 'FOLIO' in row else str(idx)
+            cliente = str(row['CLIENTE']).strip() if 'CLIENTE' in row else ""
+            fecha = self._limpiar_fecha(row['F. EXP.']) if 'F. EXP.' in row else ""
+            subtotal = self._limpiar_valor_moneda(row['SUBTOTAL']) if 'SUBTOTAL' in row else 0
+            t_impuestos = self._limpiar_valor_moneda(row['T. IMPUESTOS']) if 'T. IMPUESTOS' in row else 0
             
-            # Formato: [#] Folio | SUBTOTAL | IEPS
-            texto = f"  ◾ [{idx+1:2d}] {folio:6d} | ${subtotal:10.2f} | ${ieps:10.2f}"
+            # Cálculos según las fórmulas:
+            # S.TOTAL = T. IMPUESTOS / 0.16
+            s_total = t_impuestos / 0.16 if t_impuestos != 0 else 0
+            # IVA = T. IMPUESTOS (tal cual)
+            iva = t_impuestos
+            # IEPS = SUBTOTAL - S.TOTAL
+            ieps = subtotal - s_total
+            # TOTAL = S.TOTAL + IVA + IEPS
+            total = s_total + iva + ieps
             
-            item = QListWidgetItem(texto)
-            item.setFont(QFont("Courier", 8))  # Monospace para alineación
-            item.setForeground(QColor(self.colores['text_light']))
+            # Agregar fila a la tabla
+            row_pos = self.lista_folios.rowCount()
+            self.lista_folios.insertRow(row_pos)
             
-            self.lista_folios.addItem(item)
-            self.lista_folios_items[folio] = item
-            self.lista_folios_datos[folio] = {'subtotal': subtotal, 'ieps': ieps}
+            # Columna 0: CLIENTE
+            item_cliente = QTableWidgetItem(cliente)
+            item_cliente.setFont(QFont("Arial", 9))
+            self.lista_folios.setItem(row_pos, 0, item_cliente)
+            
+            # Columna 1: FOLIO
+            item_folio = QTableWidgetItem(folio)
+            item_folio.setFont(QFont("Arial", 9))
+            self.lista_folios.setItem(row_pos, 1, item_folio)
+            
+            # Columna 2: FECHA (F.EXP.)
+            item_fecha = QTableWidgetItem(fecha)
+            item_fecha.setFont(QFont("Arial", 9))
+            self.lista_folios.setItem(row_pos, 2, item_fecha)
+            
+            # Columna 3: S.TOTAL (T. IMPUESTOS / 0.16)
+            item_stotal = QTableWidgetItem(f"${s_total:.2f}")
+            item_stotal.setFont(QFont("Arial", 9))
+            item_stotal.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.lista_folios.setItem(row_pos, 3, item_stotal)
+            
+            # Columna 4: IVA (T. IMPUESTOS)
+            item_iva = QTableWidgetItem(f"${iva:.2f}")
+            item_iva.setFont(QFont("Arial", 9))
+            item_iva.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.lista_folios.setItem(row_pos, 4, item_iva)
+            
+            # Columna 5: IEPS (SUBTOTAL - S.TOTAL)
+            item_ieps = QTableWidgetItem(f"${ieps:.2f}")
+            item_ieps.setFont(QFont("Arial", 9))
+            item_ieps.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.lista_folios.setItem(row_pos, 5, item_ieps)
+            
+            # Columna 6: TOTAL (S.TOTAL + IVA + IEPS)
+            item_total = QTableWidgetItem(f"${total:.2f}")
+            item_total.setFont(QFont("Arial", 9))
+            item_total.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.lista_folios.setItem(row_pos, 6, item_total)
+            
+            # Guardar referencias
+            self.lista_folios_items[folio] = row_pos
+            self.lista_folios_datos[folio] = {
+                'cliente': cliente,
+                'fecha': fecha,
+                'subtotal': subtotal,
+                't_impuestos': t_impuestos,
+                's_total': s_total,
+                'iva': iva,
+                'ieps': ieps,
+                'total': total
+            }
     
     def actualizar_folio_en_lista(self, folio, estado='procesado', error=False):
-        """Actualizar folio en lista con estado"""
-        if folio not in self.lista_folios_items:
+        """Actualizar folio en tabla con estado (cambiar color de fila)"""
+        folio_str_key = str(folio).strip()
+        if folio_str_key not in self.lista_folios_items:
             return
         
-        item = self.lista_folios_items[folio]
-        datos = self.lista_folios_datos.get(folio, {'subtotal': 0, 'ieps': 0})
-        subtotal = datos['subtotal']
-        ieps = datos['ieps']
+        row_pos = self.lista_folios_items[folio_str_key]
         
-        # Actualizar texto con datos de SUBTOTAL e IEPS
+        # Cambiar color de la fila según estado
         if error:
-            texto = f"  ✗ {folio:6d} | ${subtotal:10.2f} | ${ieps:10.2f} [ERROR]"
-            item.setForeground(QColor(self.colores['danger']))
+            color = QColor(self.colores['danger'])
+            color.setAlpha(100)
         elif estado == 'procesado':
-            texto = f"  ✓ {folio:6d} | ${subtotal:10.2f} | ${ieps:10.2f} [OK]"
-            item.setForeground(QColor(self.colores['success']))
+            color = QColor(self.colores['success'])
+            color.setAlpha(100)
         else:
-            texto = f"  ⟳ {folio:6d} | ${subtotal:10.2f} | ${ieps:10.2f} [...]"
-            item.setForeground(QColor(self.colores['warning']))
+            color = QColor(self.colores['warning'])
+            color.setAlpha(100)
         
-        item.setText(texto)
+        # Aplicar color a todas las celdas de la fila
+        for col in range(self.lista_folios.columnCount()):
+            item = self.lista_folios.item(row_pos, col)
+            if item:
+                item.setBackground(color)
     
     def iniciar_sesion(self):
         """Iniciar sesión"""
@@ -985,6 +1292,7 @@ Las funcionalidades estarán disponibles próximamente.""")
             servicio = Service(ChromeDriverManager().install())
             self.driver = webdriver.Chrome(service=servicio, options=opciones)
             self.driver.set_page_load_timeout(30)
+            self.driver.set_script_timeout(15)
             self.driver.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument', {
                 'source': 'Object.defineProperty(navigator, "webdriver", {get: () => false})'
             })
@@ -1128,6 +1436,9 @@ Las funcionalidades estarán disponibles próximamente.""")
         dialog.setFont(QFont("Helvetica", 10))
         
         if dialog.exec_() == QMessageBox.Yes:
+            # Señalizar detener al worker actual
+            self.pausado_ref['detener'] = True
+            self.pausado_ref['valor'] = False
             # Detener worker actual
             if self.worker_thread and self.worker_thread.isRunning():
                 self.worker_thread.quit()
@@ -1136,6 +1447,7 @@ Las funcionalidades estarán disponibles próximamente.""")
             # Resetear estado
             self.bot_ejecutandose = False
             self.pausado_ref['valor'] = False
+            self.pausado_ref['detener'] = False
             self.btn_pausa.setText("⏸ PAUSA")
             self.btn_pausa.setEnabled(False)
             self.btn_reiniciar.setEnabled(False)
@@ -1149,7 +1461,7 @@ Las funcionalidades estarán disponibles próximamente.""")
             self.ejecutar_cambio_ieps()
     
     def ejecutar_cambio_ieps(self):
-        """Ejecutar cambio IEPS - FUNCIONALIDAD ÍNTEGRA PRESERVADA"""
+        """Ejecutar cambio IEPS usando datos de la tabla"""
         if not self.sesion_iniciada:
             self._mostrar_dialogo_error("Advertencia", "⚠️ Por favor inicia sesión primero")
             return
@@ -1158,17 +1470,37 @@ Las funcionalidades estarán disponibles próximamente.""")
             self._mostrar_dialogo_error("Advertencia", "⚠️ Por favor carga un archivo primero")
             return
         
+        if not self.lista_folios_datos or len(self.lista_folios_datos) == 0:
+            self._mostrar_dialogo_error("Advertencia", "⚠️ No hay datos en la tabla para procesar")
+            return
+        
         if self.bot_ejecutandose:
             self._mostrar_dialogo_error("Información", "ℹ️ La automatización ya está en ejecución")
             return
+        
+        # Actualizar DataFrame original con valores de la tabla (FOLIO, IEPS, SUBTOTAL)
+        df_procesamiento = self.df_datos.copy()
+        for idx, row in df_procesamiento.iterrows():
+            folio_original = str(row['FOLIO']).strip()
+            
+            # Buscar este folio en los datos de la tabla
+            for folio_tabla, datos_tabla in self.lista_folios_datos.items():
+                if folio_tabla == folio_original:
+                    # Actualizar solo FOLIO, IEPS y SUBTOTAL
+                    df_procesamiento.at[idx, 'FOLIO'] = folio_tabla
+                    df_procesamiento.at[idx, 'IEPS'] = datos_tabla['ieps']
+                    df_procesamiento.at[idx, 'SUBTOTAL'] = datos_tabla['subtotal']
+                    break
         
         self.bot_ejecutandose = True
         self.btn_ejecutar.setEnabled(False)
         self.btn_pausa.setEnabled(True)
         self.pausado_ref['valor'] = False
+        self.pausado_ref['detener'] = False
         self.imprimir_consola("▶ INICIANDO CAMBIO DE IEPS")
+        self.imprimir_consola(f"📊 Procesando {len(df_procesamiento)} folios desde la tabla")
         
-        self.worker = WorkerThread(self.driver, self.df_datos, self.pausado_ref, self.ventana_principal_id)
+        self.worker = WorkerThread(self.driver, df_procesamiento, self.pausado_ref, self.ventana_principal_id)
         self.worker_thread = QThread()
         
         self.worker.moveToThread(self.worker_thread)
@@ -1206,6 +1538,8 @@ Las funcionalidades estarán disponibles próximamente.""")
         self.bot_ejecutandose = False
         self.btn_ejecutar.setEnabled(True)
         self.btn_pausa.setEnabled(False)
+        self.pausado_ref['detener'] = False
+        self.pausado_ref['valor'] = False
         self.imprimir_consola("✓ AUTOMATIZACIÓN COMPLETADA")
         
         self._mostrar_dialogo_exito(
@@ -1223,6 +1557,7 @@ Las funcionalidades estarán disponibles próximamente.""")
         self.btn_pausa.setEnabled(True)
         self.btn_reiniciar.setEnabled(True)
         self.pausado_ref['valor'] = True
+        self.pausado_ref['detener'] = False
         self.btn_pausa.setText("⏯ REANUDAR")
         self.imprimir_consola(f"✗ ERROR: {error}")
         self.imprimir_consola("● BOT PAUSADO AUTOMÁTICAMENTE - Puedes reanudar o Reiniciar")
